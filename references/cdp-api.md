@@ -46,12 +46,14 @@ curl -s http://localhost:3456/health
 curl -s http://localhost:3456/targets
 ```
 
-### POST /new
-创建新后台 tab。Proxy 会先创建 `about:blank`、完成 CDP attach，再显式导航并等待目标 URL 的 DOM 至少进入 `interactive`，避免把新标签页初始的空白文档误判为目标页面。**URL 通过 POST body 原样传入**，无需 URL-encode、不会因 query 中含 `&` 被切分。返回 `{ targetId }`。
+### POST /new[?context=BROWSER_CONTEXT_ID]
+创建新后台 tab。Proxy 会先创建 `about:blank`、完成 CDP attach，再显式导航并等待目标 URL 的 DOM 至少进入 `interactive`，避免把新标签页初始的空白文档误判为目标页面。可选 query 参数 `context`（取自 `/targets` 的 `browserContextId`）用于在多浏览器空间（Profile）下指定目标空间新建后台标签页。**URL 通过 POST body 原样传入**，无需 URL-encode、不会因 query 中含 `&` 被切分。返回 `{ targetId }`。
 ```bash
-curl -s -X POST --data-raw 'https://example.com' http://localhost:3456/new
+curl -s -X POST --data-raw 'https://example.com' http://127.0.0.1:3456/new
+# 在指定浏览器空间（Profile）下新建后台 tab：
+curl -s -X POST --data-raw 'https://example.com' "http://127.0.0.1:3456/new?context=BROWSER_CONTEXT_ID"
 # 含 query 的目标 URL（如带 token 的小红书笔记）也直接原样传：
-curl -s -X POST --data-raw 'https://www.xiaohongshu.com/explore/xxx?xsec_source=app_share&xsec_token=ABC&type=normal' http://localhost:3456/new
+curl -s -X POST --data-raw 'https://www.xiaohongshu.com/explore/xxx?xsec_source=app_share&xsec_token=ABC&type=normal' http://127.0.0.1:3456/new
 ```
 > v2.5.3 起改为 POST。旧的 `GET /new?url=...` 返回 400 + 迁移指引，详见 `migration-2.5.3.md`。
 
