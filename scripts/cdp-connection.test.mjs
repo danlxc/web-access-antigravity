@@ -313,4 +313,25 @@ for (const model of ['EventTarget', 'EventEmitter']) {
     assert.match(diagnostics[1].message, /event hook failed/);
     assert.equal(f.connection.connected, true);
   });
+
+  test(`${model}: 握手超时自动关闭卡住的 socket 并重置为 disconnected，后续可重试`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = fixture(t, model, { connectTimeoutMs: 50 });
+    const connecting = assert.rejects(f.connection.connect(), /连接握手超时/);
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(f.connection.state, 'connecting');
+    t.mock.timers.tick(50);
+    await connecting;
+    assert.equal(f.connection.state, 'disconnected');
+    assert.equal(f.sockets[0].closeCalls, 1);
+
+    // 超时恢复后下一次连接尝试正常成功
+    const retry = f.connection.connect();
+    await Promise.resolve();
+    await Promise.resolve();
+    f.sockets[1].open();
+    await retry;
+    assert.equal(f.connection.connected, true);
+  });
 }

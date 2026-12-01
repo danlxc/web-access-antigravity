@@ -347,7 +347,10 @@ const server = http.createServer(async (req, res) => {
       const targetUrl = body || 'about:blank';
       // 先创建空白页并完成 attach，再显式导航。Target.createTarget({ url }) 会先暴露
       // readyState=complete 的 about:blank，导致慢页面在真正开始加载前被误判为完成。
-      const resp = await sendCDP('Target.createTarget', { url: 'about:blank', background: true });
+      // 可选 ?context=<browserContextId>：在多浏览器空间（Profile）下指定目标空间新建后台标签页。
+      const createParams = { url: 'about:blank', background: true };
+      if (q.context) createParams.browserContextId = q.context;
+      const resp = await sendCDP('Target.createTarget', createParams);
       const targetId = resp.result.targetId;
       managedTabs.set(targetId, { lastAccessed: Date.now() });
 

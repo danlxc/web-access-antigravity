@@ -65,7 +65,7 @@ function printUsage() { console.error(fs.readFileSync(new URL(import.meta.url)).
 // 加新浏览器：只改这里
 function knownBrowserDataDirs() {
   const home = os.homedir();
-  const localAppData = process.env.LOCALAPPDATA || '';
+  const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
   switch (os.platform()) {
     case 'darwin':
       return [
@@ -86,8 +86,10 @@ function knownBrowserDataDirs() {
       return [
         { id: 'chrome', label: 'Chrome', dir: path.join(localAppData, 'Google/Chrome/User Data') },
         { id: 'dia',    label: 'Dia',    dir: path.join(localAppData, 'Dia/User Data') },
+        { id: 'arc',    label: 'Arc',    dir: path.join(localAppData, 'Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data') },
         { id: 'arc',    label: 'Arc',    dir: path.join(localAppData, 'Arc/User Data') },
         { id: 'tabbit', label: 'Tabbit', dir: path.join(localAppData, 'Tabbit/User Data') },
+        { id: 'tabbit', label: 'Tabbit', dir: path.join(localAppData, 'Tabbit') },
         { id: 'brave',  label: 'Brave',  dir: path.join(localAppData, 'BraveSoftware/Brave-Browser/User Data') },
         { id: 'edge',   label: 'Edge',   dir: path.join(localAppData, 'Microsoft/Edge/User Data') },
       ];
@@ -134,28 +136,79 @@ function searchBookmarks(profileDir, profileName, browserLabel, keywords) {
   return out;
 }
 
-// --- 历史检索（SQLite 运行时锁定，需 copy 到 tmp） ------------------------
+// --- 历史检索（SQLite 运行时锁定，需连同 -wal/-shm 拷贝到 tmp；优先用 Node 22.5+ 内置 node:sqlite 免装外部 sqlite3） ---
 const WEBKIT_EPOCH_DIFF_US = 11644473600000000n;  // 1601→1970 微秒差
+let BuiltinDatabaseSync = undefined;
+async function getDatabaseSync() {
+  if (BuiltinDatabaseSync !== undefined) return BuiltinDatabaseSync;
+  try {
+    const mod = await import('node:sqlite');
+    BuiltinDatabaseSync = mod.DatabaseSync || null;
+  } catch {
+    BuiltinDatabaseSync = null;
+  }
+  return BuiltinDatabaseSync;
+}
 
-function searchHistory(profileDir, profileName, browserLabel, keywords, since, limit, sort) {
+async function searchHistory(profileDir, profileName, browserLabel, keywords, since, limit, sort) {
   const src = path.join(profileDir, 'History');
   if (!fs.existsSync(src)) return [];
   const tmp = path.join(os.tmpdir(), `browser-history-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.sqlite`);
   try {
     fs.copyFileSync(src, tmp);
+    for (const suffix of ['-wal', '-shm']) {
+      if (fs.existsSync(src + suffix)) {
+        try { fs.copyFileSync(src + suffix, tmp + suffix); } catch {}
+      }
+    }
+    const DatabaseSync = await getDatabaseSync();
+    const limitClause = limit === 0 ? -1 : limit;
+    const orderBy = sort === 'visits'
+      ? 'visit_count DESC, last_visit_time DESC'
+      : 'last_visit_time DESC';
+
+    if (DatabaseSync) {
+      const conds = ['last_visit_time > 0'];
+      const params = [];
+      for (const kw of keywords) {
+        conds.push(`LOWER(COALESCE(title, '') || ' ' || COALESCE(url, '')) LIKE ?`);
+        params.push(`%${kw.toLowerCase()}%`);
+      }
+      if (since) {
+        const webkitUs = BigInt(since.getTime()) * 1000n + WEBKIT_EPOCH_DIFF_US;
+        conds.push(`last_visit_time >= ${webkitUs}`);
+      }
+      const sql = `SELECT COALESCE(title, '') AS title, COALESCE(url, '') AS url,
+        datetime((last_visit_time - 11644473600000000)/1000000, 'unixepoch', 'localtime') AS visit,
+        visit_count
+        FROM urls WHERE ${conds.join(' AND ')}
+        ORDER BY ${orderBy} LIMIT ${limitClause}`;
+      const db = new DatabaseSync(tmp, { readOnly: true });
+      try {
+        const rows = db.prepare(sql).all(...params);
+        return rows.map(r => ({
+          browser: browserLabel,
+          profile: profileName,
+          title: String(r.title ?? ''),
+          url: String(r.url ?? ''),
+          visit: String(r.visit ?? ''),
+          visit_count: Number(r.visit_count ?? 0),
+        }));
+      } finally {
+        try { db.close(); } catch {}
+      }
+    }
+
+    // Node 22.0~22.4 回退外部 sqlite3 命令
     const conds = ['last_visit_time > 0'];
     for (const kw of keywords) {
       const esc = kw.toLowerCase().replace(/'/g, "''");
-      conds.push(`LOWER(title || ' ' || url) LIKE '%${esc}%'`);
+      conds.push(`LOWER(COALESCE(title, '') || ' ' || COALESCE(url, '')) LIKE '%${esc}%'`);
     }
     if (since) {
       const webkitUs = BigInt(since.getTime()) * 1000n + WEBKIT_EPOCH_DIFF_US;
       conds.push(`last_visit_time >= ${webkitUs}`);
     }
-    const limitClause = limit === 0 ? -1 : limit;
-    const orderBy = sort === 'visits'
-      ? 'visit_count DESC, last_visit_time DESC'
-      : 'last_visit_time DESC';
     const sql = `SELECT title, url,
       datetime((last_visit_time - 11644473600000000)/1000000, 'unixepoch', 'localtime') AS visit,
       visit_count
@@ -168,10 +221,12 @@ function searchHistory(profileDir, profileName, browserLabel, keywords, since, l
       return { browser: browserLabel, profile: profileName, title, url, visit, visit_count: parseInt(visit_count, 10) };
     });
   } catch (e) {
-    if (e.code === 'ENOENT') die('未找到 sqlite3 命令。macOS/Linux 通常自带；Windows 可用 `winget install sqlite.sqlite` 或从 https://sqlite.org/download.html 下载后加入 PATH。');
+    if (e.code === 'ENOENT') die('未找到 sqlite3 命令（建议升级到 Node.js 22.5+ 使用内置 node:sqlite，或安装 sqlite3 加入 PATH）。');
     return [];
   } finally {
-    try { fs.unlinkSync(tmp); } catch {}
+    for (const suffix of ['', '-wal', '-shm']) {
+      try { fs.unlinkSync(tmp + suffix); } catch {}
+    }
   }
 }
 
@@ -233,7 +288,7 @@ for (const browser of browsers) {
     const pDir = path.join(browser.dir, p.dir);
     if (!fs.existsSync(pDir)) continue;
     if (doBookmarks) bookmarks.push(...searchBookmarks(pDir, p.name, browser.label, args.keywords));
-    if (doHistory)   history.push(...searchHistory(pDir, p.name, browser.label, args.keywords, args.since, args.limit === 0 ? 0 : args.limit * 2, args.sort));
+    if (doHistory)   history.push(...(await searchHistory(pDir, p.name, browser.label, args.keywords, args.since, args.limit === 0 ? 0 : args.limit * 2, args.sort)));
   }
 }
 

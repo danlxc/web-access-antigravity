@@ -1,5 +1,7 @@
 // CDP 连接的唯一所有者：发现、握手、socket 生命周期与命令响应。
 // connect 覆盖完整 singleflight；send 不隐式连接；close 同步结算所有等待者。
+import { clearTimeout as clearTimer } from 'node:timers';
+
 export function createCdpConnection({
   WebSocketImpl,
   discoverUrl,
@@ -8,12 +10,16 @@ export function createCdpConnection({
   onEvent = () => {},
   onDiagnostic = () => {},
   commandTimeoutMs = 30000,
+  connectTimeoutMs = 25000,
 }) {
   if (typeof WebSocketImpl !== 'function' || typeof discoverUrl !== 'function') {
     throw new TypeError('CDP 连接需要 WebSocketImpl 与 discoverUrl');
   }
   if (!Number.isFinite(commandTimeoutMs) || commandTimeoutMs < 0) {
     throw new TypeError('CDP 命令超时必须是非负有限数字');
+  }
+  if (!Number.isFinite(connectTimeoutMs) || connectTimeoutMs < 0) {
+    throw new TypeError('CDP 连接握手超时必须是非负有限数字');
   }
 
   let state = 'disconnected';
@@ -58,6 +64,10 @@ export function createCdpConnection({
     current = null;
     flight = null;
     state = 'disconnected';
+    if (context.connectTimer) {
+      clearTimer(context.connectTimer);
+      context.connectTimer = null;
+    }
     if (!context.settled) {
       context.settled = true;
       context.reject(error);
@@ -76,6 +86,10 @@ export function createCdpConnection({
     const handlers = {
       open() {
         if (!active() || state !== 'connecting') return;
+        if (context.connectTimer) {
+          clearTimer(context.connectTimer);
+          context.connectTimer = null;
+        }
         state = 'connected';
         try { onConnect(); }
         catch (error) { disconnect(context, asError(error, 'CDP 连接回调失败')); return; }
@@ -133,7 +147,7 @@ export function createCdpConnection({
   function connect() {
     if (state === 'connected') return Promise.resolve();
     if (flight) return flight;
-    const context = { socket: null, settled: false, resolve: null, reject: null };
+    const context = { socket: null, settled: false, resolve: null, reject: null, connectTimer: null };
     // 发现可能异步或同步重入，因此在调用 discoverUrl 前发布同一个 Promise。
     flight = new Promise((resolve, reject) => { context.resolve = resolve; context.reject = reject; });
     const result = flight;
@@ -147,6 +161,12 @@ export function createCdpConnection({
       if (current !== context) return;
       if (!url) throw new Error('无法发现 CDP WebSocket URL');
       state = 'connecting';
+      if (connectTimeoutMs > 0) {
+        context.connectTimer = setTimeout(() => {
+          disconnect(context, new Error('WebSocket 连接握手超时（请在浏览器弹窗点击「允许」或检查远程调试开关）'));
+        }, connectTimeoutMs);
+        context.connectTimer.unref?.();
+      }
       context.socket = new WebSocketImpl(url);
       bindSocket(context);
     }).catch(error => {

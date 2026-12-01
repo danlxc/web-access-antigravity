@@ -141,25 +141,41 @@ async function ensureProxy(expectedBrowserId, browserOverride, health) {
     await new Promise((r) => setTimeout(r, 2000));
   }
 
-  for (let i = 1; i <= 15; i++) {
-    const result = await httpGetJson(targetsUrl, 8000);
-    if (Array.isArray(result)) {
-      const newHealth = await httpGetJson(HEALTH_URL);
-      if (newHealth?.status === 'ok') {
-        if (newHealth.maintenance) {
-          console.log('proxy: 共享服务正在维护，请等待维护完成后重试；保留已有实例');
-          return false;
-        }
-        if (!matchesBrowser(newHealth, expectedBrowserId)) return false;
-        if (newHealth.connected === true) {
-          const label = newHealth.browser?.label || newHealth.browser?.id || 'unknown';
-          console.log(`proxy: ready (${label})`);
-          return true;
+  let promptedAuth = false;
+  for (let i = 1; i <= 25; i++) {
+    const preHealth = await httpGetJson(HEALTH_URL);
+    if (preHealth?.status === 'ok' && preHealth.maintenance) {
+      console.log('proxy: 共享服务正在维护，请等待维护完成后重试；保留已有实例');
+      return false;
+    }
+    if (preHealth?.status === 'ok' && preHealth.connected === true) {
+      if (!matchesBrowser(preHealth, expectedBrowserId)) return false;
+      const label = preHealth.browser?.label || preHealth.browser?.id || 'unknown';
+      console.log(`proxy: ready (${label})`);
+      return true;
+    }
+    // 若服务端已在握手等待浏览器「允许」弹窗，不再重复堆积 /targets 请求
+    if (preHealth?.connectionState !== 'connecting' && preHealth?.connectionState !== 'discovering') {
+      const result = await httpGetJson(targetsUrl, 3000);
+      if (Array.isArray(result)) {
+        const newHealth = await httpGetJson(HEALTH_URL);
+        if (newHealth?.status === 'ok') {
+          if (newHealth.maintenance) {
+            console.log('proxy: 共享服务正在维护，请等待维护完成后重试；保留已有实例');
+            return false;
+          }
+          if (!matchesBrowser(newHealth, expectedBrowserId)) return false;
+          if (newHealth.connected === true) {
+            const label = newHealth.browser?.label || newHealth.browser?.id || 'unknown';
+            console.log(`proxy: ready (${label})`);
+            return true;
+          }
         }
       }
     }
-    if (i === 1) {
-      console.log('⚠️  浏览器可能有授权弹窗，请点击「允许」后等待连接...');
+    if (!promptedAuth) {
+      promptedAuth = true;
+      console.log('⚠️  浏览器可能有授权弹窗（可能在后台窗口），请切到浏览器点击「允许」后等待连接...');
     }
     await new Promise((r) => setTimeout(r, 1000));
   }
