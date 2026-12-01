@@ -31,12 +31,12 @@ Antigravity 原生的 `search_web` 适合查公开网页摘要，内置 `browser
    - Microsoft Edge：`edge://inspect/#remote-debugging`
 3. 勾选 **Allow remote debugging for this browser instance**（看到下方显示 `Server running at: 127.0.0.1:9222` 等监听提示即可；首次连接时浏览器弹出确认框点一次「允许」）。
 
-### 方式一：一句话让 Antigravity 自动安装（最省心）
+### 方式一：一句话让 Antigravity 自动安装与适配自检（最推荐，Mac / Windows 通用）
 
 把下面这句话直接发给 Antigravity 对话框：
 
 ```text
-帮我安装反重力专属联网技能 https://github.com/danlxc/web-access-antigravity ，克隆到全局技能目录 ~/.gemini/config/skills/web-access 并运行一次 check-deps.mjs 完成浏览器配置检查。
+帮我安装 web-access 技能，仓库地址是 https://github.com/danlxc/web-access-antigravity 。这套技能专为 Antigravity 打造，安装前请先理解它的核心原理和工作逻辑，再结合你的 Agent 架构与我这台电脑的系统、浏览器环境完成全局安装与配置自检，使其真正融入当前环境。
 ```
 
 ### 方式二：macOS / Linux 终端一行安装
@@ -67,9 +67,11 @@ git clone https://github.com/danlxc/web-access-antigravity.git "$HOME\.gemini\co
 3. **绕开 `research` 子代理只读无网沙盒陷阱**
    - Antigravity 内置的 `research` 子代理运行在无网络、无 `run_command` 的只读沙盒中，无法访问本机 `:3456` 代理。本适配版在规范中强制绑定 `invoke_subagent(TypeName: "self")` 或 `run_workflow` 执行高并发后台多 Tab 调研。
 4. **扩展多浏览器书签与历史记录检索（`scripts/find-url.mjs`）**
-   - 在原版仅支持 Chrome / Edge 的基础上，新增 **Arc、Dia、Tabbit、Brave** 在 macOS / Windows / Linux 下的标准用户数据目录支持。
-5. **对齐终端沙盒（`enableTerminalSandbox`）与多模态读图规范**
-   - 规范使用 Antigravity 原生 `read_file` / `write_file` / `edit_file` 维护 `~/.web-access/` 配置与站点经验，避免受限沙盒下跨目录重定向触发 `EPERM`；截图统一写入临时目录后通过 `read_file` 多模态直读；同时补充多浏览器空间（Profile `browserContextId`）识别提示与人机验证合规边界。
+   - 在原版仅支持 Chrome / Edge 的基础上，新增 **Arc（含 Windows MSIX 路径）、Dia、Tabbit、Brave** 支持；内置 **Node.js 22.5+ `node:sqlite`** 引擎（Windows 无需额外安装 `sqlite3.exe` 开箱即用），并同步拷贝 SQLite `-wal`/`-shm` 实时读取刚刚打开的网页。
+5. **修复首次握手超时死锁 + 原生支持多浏览器空间（Profile）隔离**
+   - 新增 25 秒 WebSocket 握手超时自动熔断与单次唤醒轮询，避免用户漏看后台授权弹窗时 Proxy 永久卡在 `connecting` 状态死锁；`POST /new?context=<browserContextId>` 原生支持在指定 Chrome 空间内静默新建后台标签页。
+6. **对齐终端沙盒（`enableTerminalSandbox`）与跨终端 `<SKILL_DIR>` 规范**
+   - 统一采用 `<SKILL_DIR>` 真实绝对路径替换规则（全面兼容 macOS `zsh`、Linux `bash`、Windows `PowerShell` / `CMD` 以及 `npx skills` 安装路径）；规范使用原生 `read_file` / `write_file` 维护 `~/.web-access/` 配置与站点经验，截图统一写入临时目录后多模态直读。
 
 ---
 

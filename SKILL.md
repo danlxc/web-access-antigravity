@@ -16,21 +16,19 @@ metadata:
 
 ## 一、Antigravity 环境与架构关键事实（必读）
 
-1. **技能脚本路径**（Antigravity 不注入 `${CLAUDE_SKILL_DIR}`，请直接使用显式路径）：
-   ```bash
-   # 全局安装（默认推荐，macOS / Linux / Windows PowerShell 通用）：
-   SKILL_DIR="$HOME/.gemini/config/skills/web-access"
-   # 若安装在项目工作区，则为 .agents/skills/web-access
-   ```
+1. **技能脚本路径规则**（Antigravity 不注入 `${CLAUDE_SKILL_DIR}`）：
+   - 当你在 `<skills>` 列表中激活并读取本 `SKILL.md` 时，已知本文件所在的实际目录绝对路径（下文统一记为 `<SKILL_DIR>`，如 macOS/Linux 默认全局路径 `/Users/<用户名>/.gemini/config/skills/web-access`，Windows 默认全局路径 `C:\Users\<用户名>\.gemini\config\skills\web-access`，或 `npx skills` 安装路径 `~/.agents/skills/web-access`、项目级 `.agents/skills/web-access`）。
+   - **执行脚本时一律把 `<SKILL_DIR>` 替换为该真实绝对路径**（兼容 macOS `zsh`、Linux `bash`、Windows `PowerShell` 与 `CMD`，避免 Windows CMD 下 `$HOME` 或 `~` 未展开报错）。
 2. **共享长驻代理与数据目录**：
    - 浏览器偏好与站点经验位于 `~/.web-access/`（Windows 为 `%USERPROFILE%\.web-access\`），不在 skill 目录内，升级不丢数据。
-   - `127.0.0.1:3456` 的 `cdp-proxy.mjs` 是长驻后台服务（与本机其他支持 `web-access` v2.6 的 Agent 100% 协议兼容并共享连接与经验池）。**只要健康可用就直接复用，绝不在前置检查或任务结束时擅自重启或停止它**。
+   - `127.0.0.1:3456` 的 `cdp-proxy.mjs` 是长驻后台服务（内置 25 秒连接握手超时防死锁，并与本机其他支持 `web-access` v2.6 的 Agent 共享连接与经验池）。**只要健康可用就直接复用，绝不在前置检查或任务结束时擅自重启或停止它**。
 3. **终端沙盒与原生文件工具最佳实践**：
    - `run_command` 可正常访问 `127.0.0.1:3456`、运行 `check-deps.mjs` / `find-url.mjs` 并读写系统临时目录（`/tmp` 或 `os.tmpdir()`）。
    - **读取或写入 `~/.web-access/site-patterns/{domain}.md` 与 `~/.web-access/config.env` 时，优先使用 Antigravity 原生的 `read_file`、`write_file`、`edit_file` 工具**（避免开启 `enableTerminalSandbox` 时跨目录 shell 重定向触发 `EPERM` 或转义损坏）。
    - 调用 `/screenshot` 保存截图时，`file` 参数统一传临时目录路径（如 macOS/Linux 下的 `/tmp/web-access-shot.png`），随后直接用 `read_file` 工具多模态识图。
-4. **多 Chrome 空间（Profile / `browserContextId`）注意**：
-   - 若用户开启了多个浏览器空间（Profile），`/targets` 会列出各空间的 `browserContextId`。`/new` 默认在主空间创建后台标签；若目标登录态位于特定非默认空间的已有标签页内，可通过该标签页同源上下文或确认对应空间状态后再操作，绝不关闭或覆盖用户正在浏览的标签页。
+4. **多浏览器空间（Profile / `browserContextId`）原生隔离**：
+   - 若用户同时打开了多个浏览器空间（Profile），`/targets` 会返回每个标签页所属空间的 `browserContextId`。
+   - 需要进入某个特定已登录空间新建后台标签页时，直接调用 `POST "http://127.0.0.1:3456/new?context=<browserContextId>"`（body 传目标 URL），即可在该空间内静默新建后台标签页，无需改动或占用用户正在浏览的页面。
 5. **安全与合规边界**：
    - 当次对话首次通过 CDP 操作第三方站点前，向用户展示风险提示：
      > 温馨提示：部分站点对浏览器自动化操作检测严格，存在账号封禁风险。已内置防护措施但无法完全避免，继续操作即视为知悉。
@@ -43,7 +41,7 @@ metadata:
 在开始 CDP 浏览器操作或查看已有站点经验前，先运行前置检查（已有健康连接会直接复用）：
 
 ```bash
-node "$HOME/.gemini/config/skills/web-access/scripts/check-deps.mjs"
+node "<SKILL_DIR>/scripts/check-deps.mjs"
 ```
 
 **Node.js 22+** 必需（使用原生 WebSocket）。
@@ -52,7 +50,7 @@ node "$HOME/.gemini/config/skills/web-access/scripts/check-deps.mjs"
 - `exit 0` → Proxy 已就绪，同时输出 `~/.web-access/site-patterns/` 下已有的站点经验列表，直接调用 Proxy HTTP API。
 - `exit 2` → 尚未配置默认浏览器且无可复用服务，进入首次配置：
   1. 从脚本列出的应用数据根目录文件夹名中认出 Chromium 系浏览器（如 `Google`、`Microsoft Edge`、`BraveSoftware`、`Arc`、`Dia`、`Tabbit`、`Vivaldi`）。
-  2. 运行 `node "$HOME/.gemini/config/skills/web-access/scripts/browser-probe.mjs" <文件夹名>` 探测数据目录与远程调试状态。
+  2. 运行 `node "<SKILL_DIR>/scripts/browser-probe.mjs" <文件夹名>` 探测数据目录与远程调试状态。
   3. 将探测结果告知用户并询问使用哪个（即使只找到一个也要询问）。
   4. 用 `write_file` / `edit_file` 将选定的数据目录（含 `Local State` 的那一层）写入 `~/.web-access/config.env` 的 `WEB_ACCESS_BROWSER=<路径>`。
   5. 若远程调试未开启，提示用户在浏览器地址栏打开 `chrome://inspect/#remote-debugging`（Edge 为 `edge://inspect/#remote-debugging`）勾选 **Allow remote debugging for this browser instance**，再重跑检查。
@@ -61,8 +59,8 @@ node "$HOME/.gemini/config/skills/web-access/scripts/check-deps.mjs"
 集中维护或切换浏览器时使用跨平台维护脚本（忙碌时拒绝停止以保护并发任务）：
 
 ```bash
-node "$HOME/.gemini/config/skills/web-access/scripts/proxy-maintenance.mjs" status
-node "$HOME/.gemini/config/skills/web-access/scripts/proxy-maintenance.mjs" restart
+node "<SKILL_DIR>/scripts/proxy-maintenance.mjs" status
+node "<SKILL_DIR>/scripts/proxy-maintenance.mjs" restart
 ```
 
 ---
@@ -97,11 +95,11 @@ node "$HOME/.gemini/config/skills/web-access/scripts/proxy-maintenance.mjs" rest
 当用户指向**本人访问过的页面**（“我刚看过的那篇讲 X 的文章”“上次打开过的 XX 面板”）或**组织内部系统**（公网搜不到的目标）时，检索本地 Chromium 系浏览器书签与历史：
 
 ```bash
-node "$HOME/.gemini/config/skills/web-access/scripts/find-url.mjs" [关键词...] [--only bookmarks|history] [--browser chrome|dia|arc|tabbit|brave|edge] [--limit N] [--since 1d|7h|YYYY-MM-DD] [--sort recent|visits]
+node "<SKILL_DIR>/scripts/find-url.mjs" [关键词...] [--only bookmarks|history] [--browser chrome|dia|arc|tabbit|brave|edge] [--limit N] [--since 1d|7h|YYYY-MM-DD] [--sort recent|visits]
 ```
 
 - 关键词空格分词、多词 AND 匹配 `title + url`；默认自动遍历本机所有已安装的受支持浏览器。
-- 历史记录自动复制 SQLite 库到临时目录再通过 `sqlite3` 查询，浏览器运行中锁定数据库也不受影响。
+- 优先使用 Node.js 22.5+ 内置 `node:sqlite`（无需额外安装 `sqlite3` 命令行，Windows 开箱即用），并连同 `-wal`/`-shm` 复制到临时目录安全查询最新实时浏览记录。
 
 ---
 
@@ -115,8 +113,9 @@ node "$HOME/.gemini/config/skills/web-access/scripts/find-url.mjs" [关键词...
 # 列出已打开的 tab
 curl -s http://127.0.0.1:3456/targets
 
-# 创建新后台 tab（URL 必须走 POST body 原样传入，避免含 & 的查询参数被截断）
+# 创建新后台 tab（URL 必须走 POST body 原样传入；多浏览器空间下可选加 ?context=<browserContextId>）
 curl -s -X POST --data-raw 'https://example.com' http://127.0.0.1:3456/new
+curl -s -X POST --data-raw 'https://example.com' "http://127.0.0.1:3456/new?context=BROWSER_CONTEXT_ID"
 
 # 页面基础信息（title、url、readyState）
 curl -s "http://127.0.0.1:3456/info?target=ID"
